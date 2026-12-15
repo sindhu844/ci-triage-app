@@ -3,7 +3,7 @@ CI/CD failure triage agent — single-file version for testing on a local projec
 
 What it does
   1. Reads a failed pipeline log (ci.log), keeps the part around the first error,
-     and redacts secrets BEFORE anything is sent to Gemini.
+     and redacts secrets BEFORE anything is sent to Gemini. 
   2. Lets Gemini investigate with safe tools: test report, test history, git diff, file reads.
   3. Gemini decides flaky vs real and may call propose_fix. In this local version a fix is
      NEVER written into your project: it is saved as triage-out/<run>/fix.patch for review.
@@ -269,7 +269,7 @@ ERROR_RE = re.compile(
     r"AssertionError|\bException\b|\b\w+Error:|exit code [1-9]|\bKilled\b|ENOMEM|ETIMEDOUT|ECONNRESET|"
     r"No space left on device|Resource not accessible|\b[A-Z]{1,3}\d{3,4} (?:\[\*\] )?\S|✕|●)", re.I)
 NOT_ERROR_RE = re.compile(r"\b0 (errors?|failed|failures)\b|\berrors?: 0\b", re.I)
-
+# ======================
 
 def log_excerpt(raw: str, before: int = 80, after: int = 40, tail: int = 30, max_chars: int = 60000):
     lines = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", raw).splitlines()   # drop terminal colour codes
