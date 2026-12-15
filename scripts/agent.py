@@ -31,7 +31,7 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 
-MODEL = os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash"   # "or": an empty repo variable must not blank the model
+MODEL = os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite"   # "or": an empty repo variable must not blank the model
 FIX_PATHS = ("src/",)
 FIX_CATEGORIES = {"C01", "C02", "C04"}
 MAX_TOOL_CALLS = 15
