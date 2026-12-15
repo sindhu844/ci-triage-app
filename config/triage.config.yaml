@@ -1,0 +1,57 @@
+# CI/CD Failure Triage — enablement and limits
+# Turn on only the platforms your team uses. A disabled platform module is never loaded
+# and is skipped by the quality gate.
+
+# stage: 0            # 0 = instructions only, 1 = assistive (report only), 2 = acting (rerun + draft PR)
+
+platforms:
+  github_actions:
+    enabled: true
+    module: platforms/github-actions.prompt.md
+  gitlab_ci:
+    enabled: false
+    module: platforms/gitlab-ci.md
+  azure_devops:
+    enabled: false
+    module: platforms/azure-devops.md
+  jenkins:
+    enabled: false
+    module: platforms/jenkins.md
+    git_host: github   # github | gitlab | azure_repos | bitbucket  (Jenkins has no native PRs)
+
+scope:
+  include_branches: ["main", "master", "release/*", "develop"]   # plus PR/MR pipelines
+  include_pr_pipelines: true
+  exclude_jobs_matching: ["deploy-prod*", "release-publish*"]     # report only, never act
+
+autonomy:
+  allow_rerun: true              # Stage 2 only
+  max_auto_reruns_per_run: 1
+  rerun_eligible_categories: [C03, C07, C08, C10]
+  allow_fix_pr: true             # Stage 2 only
+  fix_pr_eligible_categories: [C01, C02, C04]
+  fix_pr_as_draft: true           # must stay true
+  min_confidence_for_fix_pr: high # high | medium
+  branch_prefix: "ci-triage/"
+
+flaky:
+  history_window_runs: 20         # runs of the same job/test considered for flakiness
+  history_window_days: 14
+  flaky_threshold_pass_after_fail_same_sha: 1   # one fail→pass on the same commit = flaky signal
+
+logs:
+  context_lines_before_first_error: 80
+  context_lines_after_first_error: 40
+  max_excerpt_chars: 60000
+  redact_secrets: true            # must stay true
+
+notifications:
+  channel: "<<TBD: Teams/Slack channel>>"
+  ticketing: "<<TBD: Jira | Azure Boards | GitLab Issues | GitHub Issues>>"
+  infra_escalation_group: "<<TBD>>"
+  security_escalation_group: "<<TBD>>"
+
+ai_service:
+  provider: "google-gemini"
+  model: "gemini-3.5-flash"
+  api_key_secret: "GEMINI_API_KEY"

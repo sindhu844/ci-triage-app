@@ -18,6 +18,11 @@
     "test": "react-scripts test",
     "eject": "react-scripts eject"
   },
+  "scripts": {
+  "build": "vite build",
+  "lint": "eslint .",
+  "test": "vitest"
+},
   "eslintConfig": {
     "extends": [
       "react-app",
@@ -35,5 +40,6 @@
       "last 1 firefox version",
       "last 1 safari version"
     ]
+    
   }
 }
