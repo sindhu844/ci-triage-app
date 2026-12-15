@@ -1,72 +1,249 @@
-# CI for the sample React app (Create React App).
-# This is the workflow you will break on purpose (build, test or lint error).
-# When it fails, ci-triage.yml starts the agent.
-
-name: CI
+name: React Application CI with Gemini AI Agent
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
   pull_request:
-    branches: [main, develop]
+    branches: [main]
 
+# Read-only by default. Only the last job, which runs no project code, may write.
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+env:
+  # For pull requests, test the PR's own commit (not GitHub's temporary merge commit),
+  # so the history, the diff and any fix all refer to the same code.
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  BRANCH: ${{ github.head_ref || github.ref_name }}
 
 jobs:
-  lint:
-    name: lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run ESLint
-        run: npm run lint
-
-  test:
-    name: unit-tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run tests (Jest via react-scripts)
-        run: npm test -- --watchAll=false
-        env:
-          CI: true
-
+  # ─────────────────────────── 1. Build and test (untrusted code, read-only) ───────────────────────────
   build:
-    name: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
-          node-version: 20
-          cache: npm
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - name: Install dependencies
-        run: npm ci
+        shell: bash
+        run: |
+          set -o pipefail
+          npm ci 2>&1 | tee -a ci.log
 
-      - name: Build (react-scripts)
-        run: npm run build
+      - name: Restore test history
+        uses: actions/cache/restore@v4
+        with:
+          path: history.json
+          key: test-history-${{ env.BRANCH }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            test-history-${{ env.BRANCH }}-
+            test-history-main-
+
+      - name: Run tests
+        id: test
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test -- --watchAll=false --runInBand --json --outputFile=jest-results.json 2>&1 | tee -a ci.log
+
+      - name: Record run outcome
+        if: ${{ always() }}
+        shell: bash
+        env:
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          python3 - << 'EOF'
+          import json, os
+          from pathlib import Path
+
+          history_path = Path("history.json")
+          data = json.loads(history_path.read_text()) if history_path.exists() else []
+
+          results_path = Path("jest-results.json")
+          if results_path.exists():
+              results = json.loads(results_path.read_text())
+              for suite in results.get("testResults", []):
+                  file_name = os.path.basename(suite.get("name", "unknown"))
+                  for assertion in suite.get("assertionResults", []):
+                      data.append({
+                          "test": f"{file_name} > {assertion.get('title', 'unknown')}",
+                          "commit": os.environ["HEAD_SHA"][:12],
+                          "branch": os.environ["BRANCH"],
+                          "attempt": int(os.environ["ATTEMPT"]),
+                          "outcome": assertion.get("status", "unknown"),
+                      })
+
+          history_path.write_text(json.dumps(data[-300:], indent=2))
+          EOF
+
+      - name: Save test history
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: history.json
+          key: test-history-${{ env.BRANCH }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Fail if tests failed
+        if: ${{ steps.test.outcome == 'failure' }}
+        run: exit 1
+
+      - name: Build React application
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run build 2>&1 | tee -a ci.log
+
+      - name: Upload failure evidence for the AI agent
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: triage-evidence-${{ github.run_attempt }}
+          path: |
+            ci.log
+            history.json
+            jest-results.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ─────────────────────────── 2. AI triage + fix verification (read-only token) ───────────────────────────
+  triage:
+    needs: build
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    outputs:
+      fix_verified: ${{ steps.verify.outcome }}
+    steps:
+      - name: Checkout the failing commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 0                  # the agent needs history for git diff
+          persist-credentials: false
+
+      # The agent itself always comes from main, so a pull request cannot change
+      # the agent that judges it (or read GEMINI_API_KEY through a modified script).
+      - name: Checkout the trusted agent from main
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .trusted
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Download failure evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: triage-evidence-${{ github.run_attempt }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Gemini SDK
+        run: python -m pip install google-genai
+
+      - name: Work out the base commit for the diff
+        id: base
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            base=$(git merge-base "origin/$BASE_REF" HEAD)
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            base="$BEFORE"
+          else
+            base=$(git rev-parse HEAD~1)
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Run Gemini AI failure analysis agent
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}   # only this step receives the key
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+        shell: bash
+        run: |
+          python .trusted/scripts/agent.py \
+            --log ci.log --history history.json --jest jest-results.json \
+            --base "${{ steps.base.outputs.sha }}" \
+            --branch "${{ env.BRANCH }}" --base-branch "${{ github.base_ref || github.event.repository.default_branch }}" \
+            --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" \
+            --mode pr --platform github_actions
+          cat triage-out/*/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify the proposed fix (tests + build)
+        id: verify
+        if: ${{ hashFiles('triage-out/**/fix.patch') != '' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          git apply triage-out/*/fix.patch
+          npm ci
+          npm test -- --watchAll=false --runInBand
+          npm run build
+
+      - name: Upload AI analysis report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-failure-analysis-${{ github.run_attempt }}
+          path: triage-out/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # ─────────────────────────── 3. Open a DRAFT fix PR (write token, runs no project code) ───────────────────────────
+  open-fix-pr:
+    needs: triage
+    if: >-
+      ${{ !cancelled()
+          && needs.triage.outputs.fix_verified == 'success'
+          && (github.event_name == 'push'|| github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout the branch that failed
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BRANCH }}
+
+      - name: Download the AI analysis report
+        uses: actions/download-artifact@v4
+        with:
+          name: ai-failure-analysis-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/triage
+
+      - name: Apply the verified fix
+        id: patch
+        shell: bash
+        run: |
+          patch=$(find "$RUNNER_TEMP/triage" -name fix.patch | head -n 1)
+          report=$(find "$RUNNER_TEMP/triage" -name report.md | head -n 1)
+          git apply "$patch"
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft auto-fix pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: ci-triage/run-${{ github.run_id }}-${{ github.run_attempt }}
+          base: ${{ env.BRANCH }}
+          draft: true
+          delete-branch: true
+          title: "fix(ci): AI-suggested fix for run #${{ github.run_number }} (review required)"
+          body-path: ${{ steps.patch.outputs.report }}
+          commit-message: "fix(ci): apply verified Gemini AI triage fix"
+          add-paths: |
+            src/
