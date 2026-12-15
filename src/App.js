@@ -1,4 +1,4 @@
-import logo from './logooo.svg';
+import logo from './logo.svg';
 import './App.css';
 
 function App() {
