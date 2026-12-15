@@ -1,4 +1,4 @@
-# CI for the sample React app.
+# CI for the sample React app (Create React App).
 # This is the workflow you will break on purpose (build, test or lint error).
 # When it fails, ci-triage.yml starts the agent.
 
@@ -49,16 +49,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run tests (Vitest)
-        run: npx vitest run --reporter=default --reporter=junit --outputFile.junit=test-results/junit.xml
-
-      - name: Upload test report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: junit-unit-tests
-          path: test-results/junit.xml
-          if-no-files-found: ignore
+      - name: Run tests (Jest via react-scripts)
+        run: npm test -- --watchAll=false
+        env:
+          CI: true
 
   build:
     name: build
@@ -74,5 +68,5 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build (Vite)
+      - name: Build (react-scripts)
         run: npm run build
